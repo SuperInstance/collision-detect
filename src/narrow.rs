@@ -29,7 +29,11 @@ pub fn narrow_phase<A: SupportFunction, B: SupportFunction>(
     let sa = shape_a.support(n);
     let neg_n = [-n[0], -n[1], -n[2]];
     let sb = shape_b.support(neg_n);
-    let point = [(sa[0] + sb[0]) * 0.5, (sa[1] + sb[1]) * 0.5, (sa[2] + sb[2]) * 0.5];
+    let point = [
+        (sa[0] + sb[0]) * 0.5,
+        (sa[1] + sb[1]) * 0.5,
+        (sa[2] + sb[2]) * 0.5,
+    ];
 
     Some(Contact {
         normal: epa_result.normal,
@@ -83,9 +87,9 @@ mod tests {
             radius: 1.0,
         };
         if let Some(c) = narrow_phase(&a, &b) {
-            let len = (c.normal[0] * c.normal[0] + c.normal[1] * c.normal[1]
-                + c.normal[2] * c.normal[2])
-                .sqrt();
+            let len =
+                (c.normal[0] * c.normal[0] + c.normal[1] * c.normal[1] + c.normal[2] * c.normal[2])
+                    .sqrt();
             assert!((len - 1.0).abs() < 0.1); // EPA may not perfectly normalize
         }
     }

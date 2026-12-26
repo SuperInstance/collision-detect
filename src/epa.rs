@@ -10,11 +10,7 @@ pub struct EpaResult {
 
 /// Run EPA on a GJK simplex that detected collision.
 /// Returns penetration depth and contact normal.
-pub fn epa(
-    simplex_vertices: &[[f64; 3]],
-    max_iterations: usize,
-    tolerance: f64,
-) -> EpaResult {
+pub fn epa(simplex_vertices: &[[f64; 3]], max_iterations: usize, tolerance: f64) -> EpaResult {
     if simplex_vertices.len() < 4 {
         // Fallback: use closest face of available vertices
         return epa_fallback(simplex_vertices);
@@ -27,7 +23,11 @@ pub fn epa(
         let (dist, normal, _face_idx) = find_closest_face(&polytope);
 
         // Get support in the direction of the normal
-        let new_point = [normal[0] * dist * 2.0, normal[1] * dist * 2.0, normal[2] * dist * 2.0];
+        let new_point = [
+            normal[0] * dist * 2.0,
+            normal[1] * dist * 2.0,
+            normal[2] * dist * 2.0,
+        ];
         let s_dist = dot3(new_point, normal);
 
         if s_dist - dist < tolerance {

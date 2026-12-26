@@ -232,7 +232,8 @@ pub struct Sphere {
 
 impl SupportFunction for Sphere {
     fn support(&self, direction: [f64; 3]) -> [f64; 3] {
-        let len = (direction[0] * direction[0] + direction[1] * direction[1]
+        let len = (direction[0] * direction[0]
+            + direction[1] * direction[1]
             + direction[2] * direction[2])
             .sqrt();
         if len < 1e-12 {
