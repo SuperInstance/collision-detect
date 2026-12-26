@@ -28,6 +28,13 @@ impl Aabb {
         }
     }
 
+    /// True when every bound is finite and `min <= max` on each axis.
+    pub fn is_valid(&self) -> bool {
+        (0..3).all(|i| {
+            self.min[i].is_finite() && self.max[i].is_finite() && self.min[i] <= self.max[i]
+        })
+    }
+
     /// Test overlap with another AABB.
     pub fn overlaps(&self, other: &Aabb) -> bool {
         self.min[0] <= other.max[0]

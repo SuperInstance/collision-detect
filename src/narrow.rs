@@ -2,40 +2,45 @@
 
 use crate::epa;
 use crate::gjk::{self, SupportFunction};
+use crate::CollisionError;
 
 /// Contact information between two colliding shapes.
 #[derive(Debug, Clone)]
 pub struct Contact {
+    /// Unit normal from A towards B.
     pub normal: [f64; 3],
+    /// Moving B by `normal * depth` separates the shapes.
     pub depth: f64,
+    /// A point midway between the two surfaces.
     pub point: [f64; 3],
+    /// How far `depth` may be above the true minimum.
+    pub error_bound: f64,
 }
 
-/// Run narrow-phase between two shapes. Returns Some(Contact) if colliding.
+/// Run narrow-phase between two shapes.
+///
+/// `Ok(None)` means they are apart. `Ok(Some(_))` means they overlap or
+/// touch. Curved shapes converge slowly; read `error_bound`.
 pub fn narrow_phase<A: SupportFunction, B: SupportFunction>(
     shape_a: &A,
     shape_b: &B,
-) -> Option<Contact> {
-    let gjk_result = gjk::gjk(shape_a, shape_b, 64);
-
-    if !gjk_result.colliding {
-        return None;
+) -> Result<Option<Contact>, CollisionError> {
+    let found = gjk::gjk(shape_a, shape_b, 128);
+    if !found.colliding {
+        // A distance above zero proves separation even without convergence.
+        return if found.distance > 0.0 {
+            Ok(None)
+        } else {
+            Err(CollisionError::Undetermined)
+        };
     }
-
-    let epa_result = epa::epa(&gjk_result.simplex.vertices, 32, 1e-6);
-
-    // Approximate contact point as midpoint between support points
-    let n = epa_result.normal;
-    let sa = shape_a.support(n);
-    let neg_n = [-n[0], -n[1], -n[2]];
-    let sb = shape_b.support(neg_n);
-    let point = [(sa[0] + sb[0]) * 0.5, (sa[1] + sb[1]) * 0.5, (sa[2] + sb[2]) * 0.5];
-
-    Some(Contact {
-        normal: epa_result.normal,
-        depth: epa_result.penetration_depth,
-        point,
-    })
+    let r = epa::epa(shape_a, shape_b, 500, 1e-6).ok_or(CollisionError::NoDepth)?;
+    Ok(Some(Contact {
+        normal: r.normal,
+        depth: r.penetration_depth,
+        point: r.point,
+        error_bound: r.error_bound,
+    }))
 }
 
 #[cfg(test)]
@@ -54,8 +59,7 @@ mod tests {
             radius: 1.0,
         };
         let contact = narrow_phase(&a, &b);
-        assert!(contact.is_some());
-        let c = contact.unwrap();
+        let c = contact.unwrap().unwrap();
         assert!(c.depth > 0.0);
     }
 
@@ -69,7 +73,7 @@ mod tests {
             center: [5.0, 0.0, 0.0],
             radius: 1.0,
         };
-        assert!(narrow_phase(&a, &b).is_none());
+        assert!(narrow_phase(&a, &b).unwrap().is_none());
     }
 
     #[test]
@@ -82,10 +86,10 @@ mod tests {
             center: [0.5, 0.0, 0.0],
             radius: 1.0,
         };
-        if let Some(c) = narrow_phase(&a, &b) {
-            let len = (c.normal[0] * c.normal[0] + c.normal[1] * c.normal[1]
-                + c.normal[2] * c.normal[2])
-                .sqrt();
+        if let Ok(Some(c)) = narrow_phase(&a, &b) {
+            let len =
+                (c.normal[0] * c.normal[0] + c.normal[1] * c.normal[1] + c.normal[2] * c.normal[2])
+                    .sqrt();
             assert!((len - 1.0).abs() < 0.1); // EPA may not perfectly normalize
         }
     }
@@ -100,6 +104,6 @@ mod tests {
             center: [0.5, 0.5, 0.5],
             half_extents: [1.0, 1.0, 1.0],
         };
-        assert!(narrow_phase(&a, &b).is_some());
+        assert!(narrow_phase(&a, &b).unwrap().is_some());
     }
 }
