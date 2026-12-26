@@ -1,9 +1,10 @@
 [package]
 name = "collision-detect"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Broad-phase and narrow-phase collision detection with AABB, GJK, and EPA algorithms"
-license = "MIT OR Apache-2.0"
+license = "MIT"
+exclude = ["AGENT.md", "CLAUDE.md", "memory/", "target/"]
 repository = "https://github.com/SuperInstance/collision-detect"
 keywords = ["physics", "collision", "detection", "gjk", "epa"]
 categories = ["science", "simulation"]

@@ -5,16 +5,10 @@ pub trait SupportFunction {
     fn support(&self, direction: [f64; 3]) -> [f64; 3];
 }
 
-/// A simplex in up to 4 vertices for GJK evolution.
-#[derive(Debug, Clone)]
+/// The points GJK held when it stopped, at most 4 of them.
+#[derive(Debug, Clone, Default)]
 pub struct Simplex {
     pub vertices: Vec<[f64; 3]>,
-}
-
-impl Default for Simplex {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl Simplex {
@@ -24,6 +18,7 @@ impl Simplex {
         }
     }
 
+    /// Add a point, dropping the oldest once there are more than 4.
     pub fn push(&mut self, v: [f64; 3]) {
         self.vertices.push(v);
         if self.vertices.len() > 4 {
@@ -35,20 +30,26 @@ impl Simplex {
 /// Result of a GJK query.
 #[derive(Debug, Clone)]
 pub struct GjkResult {
+    /// The shapes overlap or touch. Meaningful when `converged` is true, or
+    /// when `false` came with a positive `distance`.
     pub colliding: bool,
     pub simplex: Simplex,
+    /// Distance between the shapes (0 when colliding, NaN when not known).
     pub distance: f64,
+    /// False when the iteration limit was reached first, or a support point
+    /// was not finite. The answer is then not to be trusted.
+    pub converged: bool,
 }
 
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -56,18 +57,75 @@ fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn negate3(v: [f64; 3]) -> [f64; 3] {
+pub(crate) fn negate3(v: [f64; 3]) -> [f64; 3] {
     [-v[0], -v[1], -v[2]]
 }
 
-fn support_minkowski<A: SupportFunction, B: SupportFunction>(
-    a: &A,
-    b: &B,
-    d: [f64; 3],
-) -> [f64; 3] {
-    let sa = a.support(d);
-    let sb = b.support(negate3(d));
-    sub3(sa, sb)
+/// Solve a system of up to 3 equations. `None` if it is (near) singular.
+pub(crate) fn solve(mut m: [[f64; 4]; 3], n: usize) -> Option<[f64; 3]> {
+    let scale = (0..n).fold(0.0_f64, |s, i| s.max(m[i][i].abs()));
+    for col in 0..n {
+        let pivot = (col..n).max_by(|&a, &b| m[a][col].abs().total_cmp(&m[b][col].abs()))?;
+        if m[pivot][col].abs() <= 1e-12 * scale {
+            return None;
+        }
+        m.swap(col, pivot);
+        for row in 0..n {
+            if row != col {
+                let f = m[row][col] / m[col][col];
+                let lead = m[col];
+                for (x, l) in m[row].iter_mut().zip(lead) {
+                    *x -= f * l;
+                }
+            }
+        }
+    }
+    let mut x = [0.0; 3];
+    for i in 0..n {
+        x[i] = m[i][3] / m[i][i];
+    }
+    Some(x)
+}
+
+/// Point of the convex hull of `p` (at most 4 points) nearest the origin, and
+/// the indices of the points that span it. Every subset is tried: slower than
+/// the usual Voronoi walk, but there is nothing to get backwards.
+fn nearest(p: &[[f64; 3]]) -> ([f64; 3], Vec<usize>) {
+    let mut best = (p[0], vec![0]);
+    let mut best_d = f64::INFINITY;
+    for mask in 1u32..(1 << p.len()) {
+        let idx: Vec<usize> = (0..p.len()).filter(|i| mask & (1 << i) != 0).collect();
+        let base = p[idx[0]];
+        let n = idx.len() - 1;
+        let mut edges = [[0.0; 3]; 3];
+        for i in 0..n {
+            edges[i] = sub3(p[idx[i + 1]], base);
+        }
+        let mut m = [[0.0; 4]; 3];
+        for i in 0..n {
+            for j in 0..n {
+                m[i][j] = dot3(edges[i], edges[j]);
+            }
+            m[i][3] = -dot3(edges[i], base);
+        }
+        let Some(t) = solve(m, n) else { continue };
+        let first = 1.0 - t[..n].iter().sum::<f64>();
+        if first < -1e-12 || t[..n].iter().any(|&w| w < -1e-12) {
+            continue;
+        }
+        let mut q = base;
+        for i in 0..n {
+            for k in 0..3 {
+                q[k] += t[i] * edges[i][k];
+            }
+        }
+        let d = dot3(q, q);
+        if d < best_d {
+            best_d = d;
+            best = (q, idx);
+        }
+    }
+    best
 }
 
 /// Run GJK between two convex shapes.
@@ -76,152 +134,57 @@ pub fn gjk<A: SupportFunction, B: SupportFunction>(
     shape_b: &B,
     max_iterations: usize,
 ) -> GjkResult {
+    let support = |d: [f64; 3]| sub3(shape_a.support(d), shape_b.support(negate3(d)));
+    let finite = |v: [f64; 3]| dot3(v, v).is_finite();
     let mut simplex = Simplex::new();
+    let done = |colliding, simplex, distance, converged| GjkResult {
+        colliding,
+        simplex,
+        distance,
+        converged,
+    };
 
-    // Initial direction
-    let mut d = [1.0, 0.0, 0.0];
-    let mut point = support_minkowski(shape_a, shape_b, d);
-    simplex.push(point);
-
-    d = negate3(point);
+    let first = support([1.0, 0.0, 0.0]);
+    if !finite(first) {
+        return done(false, simplex, f64::NAN, false);
+    }
+    simplex.push(first);
+    let mut v = first;
+    let mut scale = dot3(first, first).sqrt();
+    // Best proven lower bound on the distance.
+    let mut lower = 0.0_f64;
 
     for _ in 0..max_iterations {
-        point = support_minkowski(shape_a, shape_b, d);
-
-        // If the support point doesn't pass the origin, no collision
-        if dot3(point, d) < 0.0 {
-            return GjkResult {
-                colliding: false,
-                simplex,
-                distance: dot3(point, d),
-            };
+        let len = dot3(v, v).sqrt();
+        if len <= 1e-10 * scale {
+            return done(true, simplex, 0.0, true);
         }
-
-        simplex.push(point);
-
-        if evolve_simplex(&mut simplex, &mut d) {
-            return GjkResult {
-                colliding: true,
-                simplex,
-                distance: 0.0,
-            };
+        let w = support(negate3(v));
+        if !finite(w) {
+            return done(false, simplex, f64::NAN, false);
         }
+        scale = scale.max(dot3(w, w).sqrt());
+        lower = lower.max(dot3(v, w) / len);
+        if len - lower <= 1e-9 * len || simplex.vertices.contains(&w) {
+            // No support point is closer: `len` is the distance.
+            return done(false, simplex, len, true);
+        }
+        let mut points = simplex.vertices.clone();
+        points.push(w);
+        let (q, idx) = nearest(&points);
+        simplex.vertices = idx.iter().map(|&i| points[i]).collect();
+        if idx.len() == 4 {
+            return done(true, simplex, 0.0, true);
+        }
+        v = q;
     }
-
-    GjkResult {
-        colliding: false,
-        simplex,
-        distance: 0.0,
-    }
-}
-
-/// Evolve the simplex. Returns true if origin is enclosed.
-fn evolve_simplex(simplex: &mut Simplex, direction: &mut [f64; 3]) -> bool {
-    let v = &mut simplex.vertices;
-
-    match v.len() {
-        2 => {
-            // Line segment: B -> A (A is newest)
-            let a = v[1];
-            let b = v[0];
-            let ab = sub3(b, a);
-            let ao = negate3(a);
-
-            if dot3(ab, ao) > 0.0 {
-                // Origin is in the direction of AB from A
-                *direction = cross3(cross3(ab, ao), ab);
-            } else {
-                // Origin is past A, just use A direction
-                v.remove(0);
-                *direction = ao;
-            }
-            false
-        }
-        3 => {
-            // Triangle: C, B, A (A is newest)
-            let a = v[2];
-            let b = v[1];
-            let c = v[0];
-            let ab = sub3(b, a);
-            let ac = sub3(c, a);
-            let ao = negate3(a);
-            let abc = cross3(ab, ac);
-
-            if dot3(cross3(abc, ac), ao) > 0.0 {
-                // Origin is near AC edge
-                if dot3(ac, ao) > 0.0 {
-                    // Keep A and C
-                    v.remove(1); // remove B
-                    *direction = cross3(cross3(ac, ao), ac);
-                    return false;
-                }
-                // Reduce to line AB
-                v.remove(0); // remove C
-                evolve_simplex(simplex, direction)
-            } else {
-                // Origin is on the other side
-                if dot3(cross3(ab, abc), ao) > 0.0 {
-                    // Near AB edge
-                    v.remove(0); // remove C
-                    evolve_simplex(simplex, direction)
-                } else {
-                    // Origin is inside triangle (or behind)
-                    if dot3(abc, ao) > 0.0 {
-                        *direction = abc;
-                    } else {
-                        // Winding is wrong, swap B and C
-                        v.swap(0, 1);
-                        *direction = negate3(abc);
-                    }
-                    false
-                }
-            }
-        }
-        4 => {
-            // Tetrahedron: D, C, B, A (A is newest)
-            let a = v[3];
-            let b = v[2];
-            let c = v[1];
-            let d = v[0];
-
-            let ab = sub3(b, a);
-            let ac = sub3(c, a);
-            let ad = sub3(d, a);
-            let ao = negate3(a);
-
-            let abc = cross3(ab, ac);
-            let acd = cross3(ac, ad);
-            let adb = cross3(ad, ab);
-
-            let abc_dot = dot3(abc, ao);
-            let acd_dot = dot3(acd, ao);
-            let adb_dot = dot3(adb, ao);
-
-            // If origin is inside all faces, collision
-            if abc_dot >= 0.0 && acd_dot >= 0.0 && adb_dot >= 0.0 {
-                return true;
-            }
-
-            // Find which face the origin is outside of and reduce
-            if abc_dot < 0.0 {
-                v.remove(0); // remove D
-                if dot3(cross3(ab, ac), ao) >= 0.0 {
-                    // Keep ABC face
-                } else {
-                    // Need to reduce further
-                }
-            } else if acd_dot < 0.0 {
-                v.remove(2); // remove B
-            } else {
-                // adb_dot < 0
-                v.remove(1); // remove C
-            }
-
-            *direction = ao;
-            false
-        }
-        _ => false,
-    }
+    // Out of iterations. A positive lower bound still proves separation.
+    let distance = if lower > 0.0 {
+        dot3(v, v).sqrt()
+    } else {
+        f64::NAN
+    };
+    done(false, simplex, distance, false)
 }
 
 /// Simple sphere support function for testing.
@@ -232,17 +195,18 @@ pub struct Sphere {
 
 impl SupportFunction for Sphere {
     fn support(&self, direction: [f64; 3]) -> [f64; 3] {
-        let len = (direction[0] * direction[0]
-            + direction[1] * direction[1]
-            + direction[2] * direction[2])
-            .sqrt();
-        if len < 1e-12 {
+        // Scale by the largest component first, so that very small and very
+        // large directions keep their length.
+        let m = direction.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        if m == 0.0 {
             return self.center;
         }
+        let d = direction.map(|x| x / m);
+        let len = dot3(d, d).sqrt();
         [
-            self.center[0] + self.radius * direction[0] / len,
-            self.center[1] + self.radius * direction[1] / len,
-            self.center[2] + self.radius * direction[2] / len,
+            self.center[0] + self.radius * d[0] / len,
+            self.center[1] + self.radius * d[1] / len,
+            self.center[2] + self.radius * d[2] / len,
         ]
     }
 }
