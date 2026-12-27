@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Broad-phase and narrow-phase collision detection with AABB, GJK, and EPA algorithms.
 
 pub mod aabb;
